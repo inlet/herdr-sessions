@@ -2,7 +2,7 @@
 
 All your closed agent sessions in one list: Claude Code, Codex, Grok, OpenCode and Pi. See what you worked on and how it ended, then resume right where you left off.
 
-![The Herdr desktop app with the Sessions panel open next to a terminal](images/app.png)
+![The Herdr desktop app with the Sessions panel open next to a terminal](https://github.com/user-attachments/assets/bb0fa508-c6b7-4889-a414-a372dde0dcee)
 
 > [!NOTE]
 > This is a mod for the Herdr **desktop app** (`herdr-app`), not for Herdr in the terminal (`herdr`).
@@ -15,8 +15,8 @@ All your closed agent sessions in one list: Claude Code, Codex, Grok, OpenCode a
 - **A right-click** resumes a session, or copies its ID, resume command, transcript path or folder.
 
 <p>
-  <img src="images/session.png" height="420" alt="An open session with its summary and details">
-  <img src="images/copy-menu.png" height="420" alt="The copy menu after a right-click on a session">
+  <img src="https://github.com/user-attachments/assets/a0e112e9-01e1-4c9f-b8a4-681ab3ab1a6f" height="420" alt="An open session with its summary and details">
+  <img src="https://github.com/user-attachments/assets/7a26eb6f-260f-41e2-9745-71ad0c8006ca" height="420" alt="The menu after a right-click on a session: resume it or copy its details">
 </p>
 
 ## Install
