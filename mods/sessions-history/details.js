@@ -46,7 +46,7 @@ export function sessionDetail(s, st, t, { back, resume, copy }) {
         .child(div().text_size(14).font_semibold().child(s.description || s.title || `${harnessName(s)} session`))
         .child(h_flex().gap(6).items_center()
           .child(button('session-resume', st.pending ? 'Opening…' : '▶ Resume session', resume, t, true, off))
-          // The copy menu, as a right-click on the row opens it.
+          // The row's right-click menu without its Resume, which is the button beside it.
           .child(button('session-copy', 'Copy ▾', copy, t)))
         .when(Boolean(st.error), el => el.child(div().text_size(12).text_color(t.blocked).child(st.error)))
         // A recap is Claude Code's own "where we left off", in the session's language.

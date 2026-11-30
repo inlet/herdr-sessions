@@ -223,6 +223,17 @@ assert.equal(filterSessions([{...s, branch:'fix/login'}], 'fix/log', {folder:'/o
     assert.deepEqual(resumeArgs({...s, startMode}, {id:'local', machine:null}).argv, ['claude', '--resume', s.id, '--permission-mode', startMode]);
   assert.equal(logic.copyValues({...s, cwd:'/repo', startMode:'plan'}).resume, `cd /repo && claude --resume ${s.id} --permission-mode plan`);
   assert.deepEqual(logic.COPIES.map(x => x.key), ['session', 'resume', 'transcript', 'folder']);
+  // The menu's Resume row: the space resumePlan opens it in, a new space, or why it can't.
+  assert.equal(logic.RESUME_ITEM.label, 'Resume session');
+  assert.deepEqual(logic.resumeHint(work, allSpaces, [], 'unrelated'), {ok:true, text:'in Worktree'});
+  assert.deepEqual(logic.resumeHint({...work, cwd:'/elsewhere'}, allSpaces, [], null), {ok:true, text:'in a new space'});
+  assert.deepEqual(logic.resumeHint({...work, exists:false}, allSpaces, [], null), {ok:false, text:'folder missing'});
+  assert.deepEqual(logic.resumeHint({...work, cwd:null}, allSpaces, [], null), {ok:false, text:'folder missing'});
+  assert.deepEqual(logic.resumeHint({...work, program:'gemini'}, allSpaces, [], null), {ok:false, text:"can't resume gemini yet"});
+  assert.deepEqual(logic.resumeHint({...work, id:'bad'}, allSpaces, [], null), {ok:false, text:'invalid session ID'});
+  // Where the hint says, the plan opens it.
+  assert.equal(logic.resumePlan(work, allSpaces, [], 'unrelated').args.space, 'nested');
+  assert.equal(logic.resumePlan({...work, cwd:'/elsewhere'}, allSpaces, [], null).command, 'space.new');
   assert.throws(() => resumeArgs({...s, program:'gemini'}, {id:'local', machine:null}), /gemini/);
   // Codex: resumed as Herdr starts it, without a shared daemon; no permission flags of ours.
   const codex = {...s, program:'codex', cwd:'/repo'};

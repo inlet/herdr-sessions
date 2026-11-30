@@ -42,7 +42,9 @@ export function resumeArgs(session, space) {
 }
 // A word for a shell command: quoted only when it has to be.
 const shellWord = s => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
-// The copy menu, as the Agents panel's: its items, with this mod's own icons (Lucide; see ICONS-LICENSE.txt).
+// The row menu, as the Agents panel's: on a right-click Resume, then the copies; the Copy button in
+// the session view shows only the copies. With this mod's own icons (Lucide; see ICONS-LICENSE.txt).
+export const RESUME_ITEM = { key: 'open', label: 'Resume session', icon: 'play' };
 export const COPIES = [
   { key: 'session', label: 'Copy session ID', icon: 'files' },
   { key: 'resume', label: 'Copy resume command', icon: 'terminal' },
@@ -144,6 +146,16 @@ export function sidebarSpace(space, allSpaces, allPanes, places, repos) {
     const at = spaceFolder(other, allPanes);
     return repos[at] === repo && places[at]?.tree === null;
   }) ?? space;
+}
+// What the menu's Resume row says on its right: the space it gets a tab in (as resumePlan picks it),
+// or a new space; when it can't be resumed, why, in a few words, and `ok` false.
+export function resumeHint(session, allSpaces, allPanes, preferredId) {
+  if (!session.cwd || !session.exists) return { ok: false, text: 'folder missing' };
+  const harness = harnessOf(session);
+  if (!harness) return { ok: false, text: `can't resume ${session.program} yet` };
+  if (!validId(harness, session)) return { ok: false, text: 'invalid session ID' };
+  const space = matchingSpace(session.cwd, allSpaces, allPanes, preferredId);
+  return { ok: true, text: space ? `in ${space.name || 'its space'}` : 'in a new space' };
 }
 export function resumePlan(session, allSpaces, allPanes, preferredId) {
   const space = matchingSpace(session.cwd, allSpaces, allPanes, preferredId);

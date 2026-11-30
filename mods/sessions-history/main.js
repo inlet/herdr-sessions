@@ -2,8 +2,8 @@ import { View, div, svg } from 'gpui-kit';
 import { v_flex, h_flex, InputState, Input, Scrollbar, VirtualListScrollHandle, v_virtual_list } from 'gpui-base';
 import { exec, home, appHome, checking, theme, run, focused, spaces, panes, layout, knownAgents, settings,
   props, openOverlay, closeOverlay, notify } from 'herdr';
-import { resumePlan, matchingSpace, compactHeader, filterSessions, spaceScope, repoFromGit, ago, sessionState, placeFromGit, placeFromPath,
-  spaceFolders, spacePlaces, labelPlace, branchTail, sidebarSpace, COPIES, copyValues } from './logic.mjs';
+import { resumePlan, resumeHint, matchingSpace, compactHeader, filterSessions, spaceScope, repoFromGit, ago, sessionState, placeFromGit, placeFromPath,
+  spaceFolders, spacePlaces, labelPlace, branchTail, sidebarSpace, RESUME_ITEM, COPIES, copyValues } from './logic.mjs';
 import { sessionDetail } from './details.js';
 import { segmented, iconButton, placeLine, fitOrHide, agentIcon } from './ui.js';
 
@@ -22,10 +22,25 @@ function panelPath(node, path = []) {
   return null;
 }
 
+// Opens a session again: checks it can be (reader.py --validate: valid ID, not open, folder and
+// session still there), then runs resumePlan's command. Throws what's wrong. The panel's Resume button
+// and the row menu's Resume both come here.
+async function startResume(s) {
+  resumePlan(s, spaces(), panes(), focused()?.space);
+  const r = await exec('python3', ['-I', appHome() + '/mods/sessions-history/reader.py', '--validate', s.cwd, s.id]);
+  if (r.code !== 0) throw new Error((r.stderr || '').trim() || 'Project folder or session missing');
+  // Resolve again after validation: spaces and their working folders may have changed.
+  const plan = resumePlan(s, spaces(), panes(), focused()?.space);
+  run(plan.command, plan.args);
+}
+
 export default class SessionHistory extends View {
   init(_props, cx) {
-    // A copy opened as the copy menu (openMenu) is only that menu.
-    if (props()?.copyMenu) { this.at = 0; this.handle = cx.focus_handle(); this.handle.focus(); return; }
+    // A copy opened as the row menu (openMenu) is only that menu, starting on its first item that works.
+    if (props()?.copyMenu) {
+      this.at = Math.max(0, this.menuItems(props()).findIndex(it => !it.off)); this.pending = false;
+      this.handle = cx.focus_handle(); this.handle.focus(); return;
+    }
     this.rows = []; this.scope = 'space'; this.loading = false; this.error = ''; this.pending = false; this.lastLaunch = 0;
     this.opened = null; // { session, summary, summaryLoading, context, contextLoading, error }
     this.narrow = false; // the panel is narrower than the list header's full width (compactHeader)
@@ -159,44 +174,64 @@ export default class SessionHistory extends View {
     });
   }
   back(cx) { this.opened = null; cx.notify(); }
-  // The copy menu at the pointer, as the Agents panel's right-click menu: session ID, resume
-  // command, transcript path, folder. Another copy of this mod draws it (menu) from its props.
-  openMenu(s) {
+  // The row menu at the pointer, as the Agents panel's right-click menu: on a right-click (`resume`)
+  // Resume session, then the copies: session ID, resume command, transcript path, folder. The Copy
+  // button shows only the copies. Another copy of this mod draws it (menu) from its props.
+  openMenu(s, { resume = false } = {}) {
     const { repo, tree } = labelPlace(this.place(s), spacePlaces(spaces(), panes(), this.places));
     const where = tree ? `${repo} › ${tree}` : repo, about = s.description || s.title;
-    // Header, rows of 31, padding.
-    openOverlay({ mod: 'sessions-history', kind: 'popup', width: 340, height: 26 + COPIES.length * 31 + 12,
-      props: { copyMenu: true, title: about && about !== where ? `${where} · ${about}` : where, values: copyValues(s) } });
+    // Header, rows of 31 (Resume's with a 9px line under it), padding.
+    openOverlay({ mod: 'sessions-history', kind: 'popup', width: 340, height: 26 + COPIES.length * 31 + (resume ? 40 : 0) + 12,
+      props: { copyMenu: true, title: about && about !== where ? `${where} · ${about}` : where, values: copyValues(s),
+        resume: resume ? { session: s, ...resumeHint(s, spaces(), panes(), focused()?.space) } : null } });
+  }
+  // The menu's rows, each with the value it shows on its right and whether it's greyed out (`off`).
+  menuItems(p) {
+    const copies = COPIES.map(it => ({ ...it, value: p.values[it.key] ?? 'not found', off: !p.values[it.key] }));
+    return p.resume ? [{ ...RESUME_ITEM, value: p.resume.text, off: !p.resume.ok }, ...copies] : copies;
   }
   choose(item, cx) {
-    const p = props(), value = p.values[item.key];
-    if (!value) return;
-    cx.write_to_clipboard(value);
+    const p = props();
+    if (item.off || this.pending) return;
+    if (item.key === RESUME_ITEM.key) return this.resumeFromMenu(p, cx);
+    cx.write_to_clipboard(item.value);
     closeOverlay(p.overlay);
     // The menu is gone at once, so a short toast says what's on the clipboard.
-    notify({ title: item.label.replace(/^Copy/, 'Copied'), body: value, level: 'success', timeout: 2500 });
+    notify({ title: item.label.replace(/^Copy/, 'Copied'), body: item.value, level: 'success', timeout: 2500 });
+  }
+  // Resume from the menu: it stays open, its row reading Opening…, while the session is checked (closing
+  // it would cancel that), then closes. The new tab shows it worked; a toast says what went wrong.
+  resumeFromMenu(p, cx) {
+    this.pending = true; cx.notify();
+    cx.spawn(async () => {
+      try { await startResume(p.resume.session); }
+      catch (e) { notify({ title: "Couldn't resume the session", body: e?.message ?? String(e), level: 'error', timeout: 6000 }); }
+      closeOverlay(p.overlay);
+    });
   }
   menu(t) {
-    const p = props(), pick = (i, cx) => this.choose(COPIES[i], cx);
+    const p = props(), items = this.menuItems(p), pick = (i, cx) => this.choose(items[i], cx);
     return v_flex().id('copy-menu').track_focus(this.handle).w_full().p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key === 'down') this.at = (this.at + 1) % COPIES.length;
-        else if (e.key === 'up') this.at = (this.at + COPIES.length - 1) % COPIES.length;
+        if (e.key === 'down') this.at = (this.at + 1) % items.length;
+        else if (e.key === 'up') this.at = (this.at + items.length - 1) % items.length;
         else if (e.key === 'enter') pick(this.at, cx);
         else if (e.key === 'escape') closeOverlay(p.overlay);
         else return;
         cx.notify();
       })
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).truncate().child(p.title))
-      .children(COPIES.map((it, i) => {
-        const value = p.values[it.key], off = !value;
-        return h_flex().id(`copy-${it.key}`).h(31).px(8).gap(9).rounded(7).items_center()
-          .text_color(off ? t.dim : t.foreground)
-          .when(i === this.at && !off, el => el.bg(t.selected))
-          .when(!off, el => el.hover(s => s.bg(t.hover)).on_click((_e, cx) => pick(i, cx)))
-          .child(svg(`mods/sessions-history/${it.icon}.svg`).size(14).flex_none().text_color(off ? t.dim : t.muted))
-          .child(div().flex_none().child(it.label))
-          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(t.dim).child(value ?? 'not found'));
+      .children(items.map((it, i) => {
+        const opening = this.pending && it.key === RESUME_ITEM.key;
+        const row = h_flex().id(`item-${it.key}`).h(31).px(8).gap(9).rounded(7).items_center()
+          .text_color(it.off ? t.dim : t.foreground)
+          .when(i === this.at && !it.off, el => el.bg(t.selected))
+          .when(!it.off, el => el.hover(s => s.bg(t.hover)).on_click((_e, cx) => pick(i, cx)))
+          .child(svg(`mods/sessions-history/${it.icon}.svg`).size(14).flex_none().text_color(it.off ? t.dim : t.muted))
+          .child(div().flex_none().child(opening ? 'Opening…' : it.label))
+          .child(div().flex_1().min_w(0).truncate().text_right().text_size(11.5).text_color(t.dim).child(it.value));
+        // A line between Resume and the copies, as Herdr's own menus divide their groups.
+        return it.key === RESUME_ITEM.key ? v_flex().child(row).child(div().mx(7).my(4).h(1).bg(t.border)) : row;
       }));
   }
   resume(s, cx) {
@@ -205,12 +240,7 @@ export default class SessionHistory extends View {
     this.pending = true; if (d) d.error = ''; cx.notify();
     cx.spawn(async cx => {
       try {
-        resumePlan(s, spaces(), panes(), focused()?.space);
-        const r = await exec('python3', ['-I', this.helper, '--validate', s.cwd, s.id]);
-        if (r.code !== 0) throw new Error(r.stderr || 'Project folder or session missing');
-        // Resolve again after validation: spaces and their working folders may have changed.
-        const plan = resumePlan(s, spaces(), panes(), focused()?.space);
-        run(plan.command, plan.args);
+        await startResume(s);
         this.lastLaunch = Date.now();
         // It runs now, so it leaves the list of closed sessions: back to the list.
         if (this.opened === d) this.opened = null;
@@ -287,8 +317,8 @@ export default class SessionHistory extends View {
         range => { const h = this.hoverIndex(); return rows.slice(range.start, range.end).map((s, k) => this.row(s, t, range.start + k === h, names)); })
         .track_scroll(this.listScroll)
         .on_item_click((key, cx) => { if (at[key]) this.open(at[key], cx); })
-        // Right-click: the copy menu, as on an agent in the Agents panel.
-        .on_item_secondary_click((key) => { if (at[key]) this.openMenu(at[key]); }))
+        // Right-click: the row menu, Resume and the copies, as on an agent in the Agents panel.
+        .on_item_secondary_click((key) => { if (at[key]) this.openMenu(at[key], { resume: true }); }))
       .child(Scrollbar.vertical('history-list').absolute().inset_0());
   }
   // The row under the pointer, by index in the shown list; -1 when the pointer is elsewhere.
