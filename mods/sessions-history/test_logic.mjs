@@ -244,6 +244,10 @@ assert.equal(filterSessions([{...s, branch:'fix/login'}], 'fix/log', {folder:'/o
   assert.deepEqual(resumeArgs(pi, {id:'local', machine:null}).argv, ['pi', '--session', s.id]);
   assert.equal(logic.copyValues(pi).resume, `cd /repo && pi --session ${s.id}`);
   assert.equal(logic.harnessName(pi), 'Pi');
+  const agy = {...codex, program:'agy'};
+  assert.deepEqual(resumeArgs(agy, {id:'local', machine:null}).argv, ['agy', '--conversation', s.id]);
+  assert.equal(logic.copyValues(agy).resume, `cd /repo && agy --conversation ${s.id}`);
+  assert.equal(logic.harnessName(agy), 'Antigravity');
   // Without a description or title, a tab or space is named after the harness.
   const bare = {...codex, cwd:'/repo/app', description:'', title:''};
   assert.equal(logic.resumePlan(bare, allSpaces, [], null).args.name, 'Codex session');

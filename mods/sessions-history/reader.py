@@ -594,6 +594,118 @@ def pi_open_ids(root, running):
     return ids
 
 
+# ---- Antigravity CLI (agy): ~/.gemini/antigravity-cli/conversations/<id>.db (SQLite + protobuf) ----
+
+
+def _pb_varint(buf, pos):
+    res = shift = 0
+    while pos < len(buf):
+        b = buf[pos]; pos += 1
+        res |= (b & 0x7f) << shift
+        if not (b & 0x80): return res, pos
+        shift += 7
+    raise ValueError('truncated varint')
+
+
+def _pb_fields(buf):
+    """Minimal protobuf wire decoder yielding (field_number, wire_type, value) tuples."""
+    pos = 0
+    while pos < len(buf):
+        try:
+            tag, pos = _pb_varint(buf, pos)
+            fn, wt = tag >> 3, tag & 7
+            if wt == 0: val, pos = _pb_varint(buf, pos)
+            elif wt == 2:
+                ln, pos = _pb_varint(buf, pos)
+                val, pos = buf[pos:pos + ln], pos + ln
+            elif wt == 1: val, pos = buf[pos:pos + 8], pos + 8
+            elif wt == 5: val, pos = buf[pos:pos + 4], pos + 4
+            else: break
+            yield fn, wt, val
+        except ValueError:
+            break
+
+
+def _pb_timestamp_ms(buf):
+    secs = nanos = 0
+    for fn, wt, val in _pb_fields(buf):
+        if fn == 1 and wt == 0: secs = val
+        elif fn == 2 and wt == 0: nanos = val
+    return secs * 1000 + nanos // 1_000_000 if secs else None
+
+
+def _agy_uri_path(raw):
+    if not isinstance(raw, (bytes, bytearray)): return None
+    s = raw.decode('utf-8', 'replace')
+    return unquote(s[7:]) if s.startswith('file://') else (s or None)
+
+
+def agy_row(path):
+    """One Antigravity CLI (agy) session's row from its SQLite + protobuf DB; None when empty."""
+    try: con = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    except sqlite3.Error: return None
+    try:
+        if not con.execute('SELECT 1 FROM steps LIMIT 1').fetchone(): return None
+        cwd = branch = started = prompt = None
+        blob = con.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+        if blob and isinstance(blob[0], (bytes, bytearray)):
+            for fn, wt, val in _pb_fields(blob[0]):
+                if fn == 1 and wt == 2:
+                    for sfn, swt, sval in _pb_fields(val):
+                        if sfn == 1 and swt == 2 and not cwd: cwd = _agy_uri_path(sval)
+                        elif sfn == 4 and swt == 2 and not branch: branch = sval.decode('utf-8', 'replace')[:200] or None
+                elif fn == 2 and wt == 2 and started is None: started = _pb_timestamp_ms(val)
+                elif fn == 7 and wt == 2 and not cwd: cwd = _agy_uri_path(val)
+        first_user = con.execute('SELECT step_payload FROM steps WHERE step_type = 14 ORDER BY idx LIMIT 1').fetchone()
+        if first_user and isinstance(first_user[0], (bytes, bytearray)):
+            for fn, wt, val in _pb_fields(first_user[0]):
+                if fn == 19 and wt == 2:
+                    for sfn, swt, sval in _pb_fields(val):
+                        if sfn == 2 and swt == 2:
+                            prompt = one_line(sval.decode('utf-8', 'replace')) or None
+                            if prompt: break
+                    if prompt: break
+        last = con.execute('SELECT step_type, status, metadata FROM steps ORDER BY idx DESC LIMIT 1').fetchone()
+        step_type, status, meta = last
+        ending = 'finished' if step_type == 15 and status == 3 else ('unanswered' if step_type == 14 else 'mid-action')
+        activity = None
+        if isinstance(meta, (bytes, bytearray)):
+            for fn, wt, val in _pb_fields(meta):
+                if fn == 1 and wt == 2:
+                    ms = _pb_timestamp_ms(val)
+                    if ms: activity = ms / 1000
+                    break
+        if activity is None:
+            try: activity = path.stat().st_mtime
+            except OSError: activity = 0
+        return {'id': path.stem, 'program': 'agy', 'title': Path(cwd).name if cwd else 'Antigravity session',
+                'description': prompt or 'No description available', 'summary': None, 'summarySource': None,
+                'cwd': cwd, 'branch': branch, 'startMode': None, 'activity': activity, 'ending': ending,
+                'cost': None, 'duration': None, 'started': started, 'linesAdded': None, 'linesRemoved': None,
+                'models': [], 'prs': []}
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+UUID_PART = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
+
+def agy_open_ids(root, running):
+    """Antigravity CLI sessions open now: UUIDs passed to agy, or DBs with a non-empty WAL while agy runs."""
+    if not running or not root or not root.is_dir(): return set()
+    ids = set()
+    for _, _, args in running: ids.update(UUID_PART.findall(args))
+    for path in root.glob('*.db'):
+        if not UUID.fullmatch(path.stem): continue
+        try:
+            wal = path.with_name(path.name + '-wal')
+            if wal.exists() and wal.stat().st_size > 0: ids.add(path.stem)
+        except OSError: continue
+    return ids
+
+
 def claude_is_live(pid):
     return program_runs(pid, ('claude', 'claude-code'))
 
@@ -653,8 +765,8 @@ def save_cache(cache_file, kept):
     except OSError: pass
 
 
-def transcripts(root, codex_root=None, grok_root=None, pi_root=None):
-    """(file, session id, how to read it) for every session with a file: Claude Code's, Codex's, Grok's, Pi's."""
+def transcripts(root, codex_root=None, grok_root=None, pi_root=None, agy_root=None):
+    """(file, session id, how to read it) for every session with a file: Claude Code's, Codex's, Grok's, Pi's, agy's."""
     if root and root.is_dir():
         for project in root.iterdir():
             if not project.is_dir(): continue
@@ -668,6 +780,9 @@ def transcripts(root, codex_root=None, grok_root=None, pi_root=None):
         for path in grok_root.glob('*/*/chat_history.jsonl'):
             if UUID.fullmatch(path.parent.name): yield path, path.parent.name, grok_row
     for path, sid in pi_files(pi_root): yield path, sid, pi_row
+    if agy_root and agy_root.is_dir():
+        for path in agy_root.glob('*.db'):
+            if UUID.fullmatch(path.stem): yield path, path.stem, agy_row
 
 
 def stamp(path):
@@ -682,14 +797,14 @@ def stamp(path):
     return result
 
 
-def sessions(root, active=(), cache_file=None, codex_root=None, codex_names=None, grok_root=None, opencode_db=None, pi_root=None):
+def sessions(root, active=(), cache_file=None, codex_root=None, codex_names=None, grok_root=None, opencode_db=None, pi_root=None, agy_root=None):
     """Every closed session's row. A closed transcript doesn't change, so with a cache file only
     new or changed ones are read again; the rest (gigabytes of them) cost a stat each. OpenCode's
     are queried from its database each time."""
     saved = load_cache(cache_file) if cache_file else {}
     names = codex_thread_names(codex_names) if codex_names else {}
     kept = {}
-    for path, sid, read in transcripts(root, codex_root, grok_root, pi_root):
+    for path, sid, read in transcripts(root, codex_root, grok_root, pi_root, agy_root):
         if sid in active: continue
         try:
             now = stamp(path); key = str(path); hit = saved.get(key)
@@ -716,26 +831,28 @@ def locations(home=None, env=os.environ):
     grok = Path(env.get('GROK_HOME') or home / '.grok')
     data = Path(env.get('XDG_DATA_HOME') or home / '.local/share')
     pi = Path(env.get('PI_CODING_AGENT_SESSION_DIR') or Path(env.get('PI_CODING_AGENT_DIR') or home / '.pi/agent') / 'sessions')
+    agy = Path(env.get('ANTIGRAVITY_CLI_DIR') or home / '.gemini/antigravity-cli') / 'conversations'
     return SimpleNamespace(claude=claude / 'projects', registry=claude / 'sessions', codex=codex / 'sessions',
                            codex_names=codex / 'session_index.jsonl', grok=grok / 'sessions',
-                           grok_open=grok / 'active_sessions.json', opencode=data / 'opencode/opencode.db', pi=pi)
+                           grok_open=grok / 'active_sessions.json', opencode=data / 'opencode/opencode.db', pi=pi, agy=agy)
 
 
 def session_id(sid):
-    """Whether `sid` can be a session's id: a UUID (Claude Code, Codex, Grok, Pi) or OpenCode's ses_…."""
+    """Whether `sid` can be a session's id: a UUID (Claude Code, Codex, Grok, Pi, agy) or OpenCode's ses_…."""
     return isinstance(sid, str) and bool(UUID.fullmatch(sid) or OPENCODE_ID.fullmatch(sid))
 
 
 def open_ids(at):
     """Every harness's sessions that are open now, by id."""
     return (active_session_ids(at.registry) | codex_open_ids() | grok_open_ids(at.grok_open)
-            | opencode_open_ids(at.opencode, processes('opencode')) | pi_open_ids(at.pi, processes('pi')))
+            | opencode_open_ids(at.opencode, processes('opencode')) | pi_open_ids(at.pi, processes('pi'))
+            | agy_open_ids(at.agy, processes('agy')))
 
 
 def known(sid, at):
     """Whether a session with this id is kept anywhere."""
     if OPENCODE_ID.fullmatch(sid): return opencode_updated(at.opencode, sid) is not None
-    return any(found == sid for _, found, _ in transcripts(at.claude, at.codex, at.grok, at.pi))
+    return any(found == sid for _, found, _ in transcripts(at.claude, at.codex, at.grok, at.pi, at.agy))
 
 
 if __name__ == '__main__':
@@ -753,5 +870,5 @@ if __name__ == '__main__':
     else:
         # reader.py [cache file]: every harness's closed sessions, one JSON row a line.
         cache = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-        for row in sessions(at.claude, open_ids(at), cache, at.codex, at.codex_names, at.grok, at.opencode, at.pi):
+        for row in sessions(at.claude, open_ids(at), cache, at.codex, at.codex_names, at.grok, at.opencode, at.pi, at.agy):
             print(json.dumps(row, ensure_ascii=False), flush=True)

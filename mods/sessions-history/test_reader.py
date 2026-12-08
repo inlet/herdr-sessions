@@ -649,5 +649,46 @@ class PiTests(unittest.TestCase):
         run = lambda argv, **_: Ps() if argv[0] == 'ps' else Lsof()
         self.assertEqual(reader.processes('pi', run=run, now=1795533610000), [(1795533600000, '/Users/me/app', 'pi  ')])
 
+    def test_agy_row_and_open_ids(self):
+        import sqlite3
+        def pb_varint(n):
+            out = bytearray()
+            while True:
+                b = n & 0x7f; n >>= 7
+                out.append(b | (0x80 if n else 0))
+                if not n: return bytes(out)
+        def pb_bytes(fn, data): return pb_varint((fn << 3) | 2) + pb_varint(len(data)) + data
+        def pb_ts(secs): return pb_varint((1 << 3) | 0) + pb_varint(secs)
+        sid = '12345678-1234-1234-1234-123456789abc'
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / f'{sid}.db'
+            con = sqlite3.connect(db)
+            con.execute('CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)')
+            con.execute('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, metadata blob, step_payload blob)')
+            ws = pb_bytes(1, f'file://{d}'.encode()) + pb_bytes(4, b'main')
+            blob = pb_bytes(1, ws) + pb_bytes(2, pb_ts(1796754000))
+            con.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (blob,))
+            payload = pb_bytes(19, pb_bytes(2, b'Fix the build'))
+            meta = pb_bytes(1, pb_ts(1796754100))
+            con.execute('INSERT INTO steps VALUES (0, 14, 3, ?, ?)', (meta, payload))
+            con.execute('INSERT INTO steps VALUES (1, 15, 3, ?, ?)', (meta, b''))
+            con.commit(); con.close()
+            row = reader.agy_row(db)
+            self.assertEqual(row['id'], sid)
+            self.assertEqual(row['program'], 'agy')
+            self.assertEqual(row['cwd'], d)
+            self.assertEqual(row['branch'], 'main')
+            self.assertEqual(row['description'], 'Fix the build')
+            self.assertEqual(row['ending'], 'finished')
+            self.assertEqual(row['started'], 1796754000000)
+            self.assertEqual(row['activity'], 1796754100)
+            # Non-empty WAL file + running agy marks it open; empty WAL or no agy -> empty.
+            wal = db.with_name(f'{sid}.db-wal')
+            wal.write_bytes(b'')
+            self.assertEqual(reader.agy_open_ids(Path(d), [(1796754100000, d, 'agy')]), set())
+            wal.write_bytes(b'wal-bytes')
+            self.assertEqual(reader.agy_open_ids(Path(d), [(1796754100000, d, 'agy')]), {sid})
+            self.assertEqual(reader.agy_open_ids(Path(d), []), set())
+
 
 if __name__ == '__main__': unittest.main()

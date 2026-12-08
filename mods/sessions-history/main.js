@@ -275,7 +275,7 @@ export default class SessionHistory extends View {
       const space = sidebarSpace(matchingSpace(s.cwd, all, ps, f?.space), all, ps, this.places, this.repos);
       const at = this.place(s), place = labelPlace(at, spacePlaces(all, ps, this.places));
       return card.child(sessionDetail(s, { ...d, pending: this.pending, spaceName: space?.name, place,
-        program: this.programs[s.program ?? 'claude'],
+        program: this.programs[s.program ?? 'claude'] ?? (s.program === 'agy' ? this.programs['antigravity-cli'] ?? this.programs.antigravity : undefined),
         branch: branchTail(s.branch, at, place) }, t, {
         back: (_e, cx) => this.back(cx), resume: (_e, cx) => this.resume(s, cx), copy: () => this.openMenu(s) }));
     }
@@ -339,7 +339,7 @@ export default class SessionHistory extends View {
       // Centred on the line box it sits a pixel above the letters' middle, so it moves down one.
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().min_w(0).gap(9).items_center()
-          .child(div().flex_none().relative().top(1).child(agentIcon(this.programs[s.program ?? 'claude'], 16, t.foreground)))
+          .child(div().flex_none().relative().top(1).child(agentIcon(this.programs[s.program ?? 'claude'] ?? (s.program === 'agy' ? this.programs['antigravity-cli'] ?? this.programs.antigravity : undefined), 16, t.foreground)))
           .child(top.flex_1()))
         .child(div().min_w(0).pl(25).truncate().text_size(11.5).text_color(t.dim).child(s.description || s.title)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(s.activity)))
